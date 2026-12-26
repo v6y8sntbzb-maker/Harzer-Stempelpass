@@ -152,33 +152,52 @@ async function showStampInfo(id){
  }
  document.body.style.overflow='hidden';modal.style.display='flex';
  modal.querySelector('#stampInfoTitle').textContent=(isSpecial?'Sonderstempel · ':'HWN '+String(s.id).padStart(3,'0')+' · ')+stampDisplayName(s);
- const box=modal.querySelector('#stampInfoImages');box.textContent='Es werden passende Fotos zu dieser Stempelstelle gesucht …';
- const terms=[(s.name||'')+' '+(s.place||'')+' Harzer Wandernadel',(s.name||'')+' '+(s.place||'')+' Harz',(s.place||'')+' Harz Sehenswürdigkeit'];
- const seen=new Set();let pages=[];
+ const box=modal.querySelector('#stampInfoImages');box.textContent='Es werden Fotos aus mehreren Bildarchiven gesucht …';
+ const name=(s.name||'').trim(),place=(s.place||'').trim(),num=isSpecial?'':String(s.id).padStart(3,'0');
+ const terms=[(name+' '+place+' Harzer Wandernadel').trim(),(num?'HWN '+num+' ':'')+(name+' '+place+' Harz').trim(),(name+' '+place+' Sehenswürdigkeit Harz').trim()];
+ const uniqueTerms=[...new Set(terms.filter(x=>x.replace(/HWN/g,'').trim().length>2))];
+ const seen=new Set();let images=[];
+ const addImage=x=>{if(!x||!x.src||seen.has(x.src))return;seen.add(x.src);images.push(x)};
+ const safeText=v=>String(v||'').replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim();
  try{
-  for(const term of terms){
-   if(!term.trim())continue;
-   const p=new URLSearchParams({action:'query',generator:'search',gsrsearch:term,gsrnamespace:'6',gsrlimit:'12',prop:'imageinfo',iiprop:'url|extmetadata',iiurlwidth:'900',iiextmetadatafilter:'LicenseShortName|Artist',format:'json',origin:'*'});
+  const jobs=uniqueTerms.map(async term=>{
+   const p=new URLSearchParams({action:'query',generator:'search',gsrsearch:term,gsrnamespace:'6',gsrlimit:'10',prop:'imageinfo',iiprop:'url|extmetadata',iiurlwidth:'900',iiextmetadatafilter:'LicenseShortName|Artist',format:'json',origin:'*'});
    const res=await fetch('https://commons.wikimedia.org/w/api.php?'+p.toString());
-   if(!res.ok)continue;
+   if(!res.ok)throw new Error('Commons HTTP '+res.status);
    const data=await res.json();
    for(const x of Object.values(data.query?.pages||{})){
-    const ii=x.imageinfo?.[0];if(!ii?.thumburl||seen.has(x.title))continue;
-    seen.add(x.title);pages.push(x);
+    const ii=x.imageinfo?.[0];if(!ii?.thumburl)continue;
+    addImage({src:ii.thumburl,title:x.title.replace(/^File:/,''),page:ii.descriptionurl||'https://commons.wikimedia.org/',license:ii.extmetadata?.LicenseShortName?.value||'Lizenzangabe auf Dateiseite',creator:safeText(ii.extmetadata?.Artist?.value||''),source:'Wikimedia Commons'});
    }
-   if(pages.length>=4)break;
-  }
-  if(!pages.length){
-   box.innerHTML='Für diese Stempelstelle wurden gerade keine frei nutzbaren Fotos gefunden. <a href="https://commons.wikimedia.org/wiki/Special:MediaSearch?type=image&search='+encodeURIComponent((s.name||'')+' '+(s.place||'')+' Harz')+'" target="_blank" rel="noopener">Bildersuche für diesen Ort öffnen</a>.';
+  });
+  const openverseJobs=uniqueTerms.map(async term=>{
+   const p=new URLSearchParams({q:term,page_size:'12',mature:'false'});
+   const res=await fetch('https://api.openverse.org/v1/images/?'+p.toString());
+   if(!res.ok)throw new Error('Openverse HTTP '+res.status);
+   const data=await res.json();
+   for(const x of (data.results||[])){
+    const src=x.thumbnail||x.url;if(!src)continue;
+    addImage({src,title:x.title||'Foto',page:x.foreign_landing_url||x.detail_url||'https://openverse.org/',license:(x.license||'Lizenz')+(x.license_version?' '+x.license_version:''),licenseUrl:x.license_url||'',creator:x.creator||'',source:'Openverse'});
+   }
+  });
+  const results=await Promise.allSettled([...jobs,...openverseJobs]);
+  const words=(name+' '+place+' '+num).toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(x=>x.length>2);
+  const score=x=>{const hay=(x.title+' '+x.creator).toLocaleLowerCase();return words.reduce((n,w)=>n+(hay.includes(w)?(w===num?5:3):0),0)+(x.source==='Wikimedia Commons'?1:0)};
+  images.sort((x,y)=>score(y)-score(x));
+  if(!images.length){
+   const q=encodeURIComponent((name+' '+place+' Harz').trim());
+   box.innerHTML='In den Bildarchiven wurden gerade keine passenden Fotos gefunden. Du kannst die Suche direkt öffnen:<p><a target="_blank" rel="noopener" href="https://commons.wikimedia.org/wiki/Special:MediaSearch?type=image&search='+q+'">Wikimedia Commons öffnen</a></p><p><a target="_blank" rel="noopener" href="https://openverse.org/search/image?q='+q+'">Openverse öffnen</a></p><p><a target="_blank" rel="noopener" href="https://www.google.com/search?tbm=isch&q='+q+'">Weitere Bildersuche öffnen</a></p>';
    return;
   }
-  box.innerHTML=pages.slice(0,8).map(x=>{
-   const ii=x.imageinfo[0],title=esc(x.title.replace(/^File:/,'')),src=esc(ii.thumburl),page=esc(ii.descriptionurl||'https://commons.wikimedia.org/');
-   const license=esc(ii.extmetadata?.LicenseShortName?.value||'Lizenzangabe auf Dateiseite');
-   const artist=esc((ii.extmetadata?.Artist?.value||'').replace(/<[^>]*>/g,''));
-   return '<figure style="margin:12px 0"><a href="'+page+'" target="_blank" rel="noopener"><img src="'+src+'" alt="'+title+'" loading="lazy" style="width:100%;max-height:280px;object-fit:cover;border-radius:12px"></a><figcaption style="font-size:12px;margin-top:5px">'+title+' · '+license+(artist?' · '+artist:'')+' · <a href="'+page+'" target="_blank" rel="noopener">Quelle</a></figcaption></figure>';
+  const note=results.every(x=>x.status==='rejected')?'':'<p style="font-size:12px;color:#52675e">Treffer aus Wikimedia Commons und Openverse. Bitte prüfe vor einer Weiterverwendung die jeweilige Lizenz und Bildbeschreibung.</p>';
+  box.innerHTML=note+images.slice(0,12).map(x=>{
+   const title=esc(x.title),src=esc(x.src),page=esc(x.page),license=esc(x.license),creator=esc(x.creator),source=esc(x.source),licenseLink=x.licenseUrl?'<a href="'+esc(x.licenseUrl)+'" target="_blank" rel="noopener">Lizenz</a>':'';
+   return '<figure style="margin:12px 0"><a href="'+page+'" target="_blank" rel="noopener"><img src="'+src+'" alt="'+title+'" loading="lazy" style="width:100%;max-height:280px;object-fit:cover;border-radius:12px"></a><figcaption style="font-size:12px;margin-top:5px"><b>'+title+'</b><br>'+source+' · '+license+(creator?' · '+creator:'')+(licenseLink?' · '+licenseLink:'')+' · <a href="'+page+'" target="_blank" rel="noopener">Bildquelle</a></figcaption></figure>';
   }).join('');
- }catch(e){console.error(e);box.innerHTML='Die Bildersuche ist gerade nicht erreichbar. Bitte später erneut versuchen.'}
+ }catch(e){
+  console.error(e);
+  box.innerHTML='Die Bildersuche ist gerade nicht erreichbar. Bitte später erneut versuchen.';
+ }
 }
 function stampPopupHtml(s){const done=(state.done||[]).map(Number).includes(Number(s.id)),fav=(state.favs||[]).map(Number).includes(Number(s.id));return `<strong>HWN ${String(s.id).padStart(3,'0')} · ${esc(stampDisplayName(s))}</strong><br>${esc(s.place)}<br><span data-stamp-status>${done?'✓ Bereits gesammelt':'Noch offen'}${fav?' · ★ Favorit':''}</span><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"><button type="button" onclick="window.mapMarkerAction(${s.id},'fav',this)" style="padding:8px 10px;border:0;border-radius:8px;background:${fav?'#e6ece2':'#fff1c9'};color:#173f35;font-weight:700">${fav?'★ Favorit entfernen':'☆ Favorisieren'}</button><button type="button" onclick="window.mapMarkerAction(${s.id},'done',this)" style="padding:8px 10px;border:0;border-radius:8px;background:${done?'#e6ece2':'#173f35'};color:${done?'#173f35':'white'};font-weight:700">${done?'✓ Erledigt zurücknehmen':'＋ Als erledigt markieren'}</button></div><button type="button" onclick="showStampInfo(${s.id});return false" style="margin-top:8px;padding:7px 10px;border:0;border-radius:8px;background:#e6ece2;color:#173f35">Info & Bilder</button><button type="button" onclick="navigate(${s.id});return false" style="margin-top:8px;padding:7px 10px;border:0;border-radius:8px;background:#173f35;color:white">Navigation starten ↗</button>`}
 function renderStampMarkers(){if(!map||!stampLayer)return;stampLayer.clearLayers();let bounds=[];STAMPS.forEach(s=>{const c=state.coords?.[s.id];if(!c||!Number.isFinite(Number(c.lat))||!Number.isFinite(Number(c.lon)))return;const done=state.done.includes(s.id),fav=state.favs.includes(s.id);const marker=L.circleMarker([Number(c.lat),Number(c.lon)],{radius:done?7:6,color:done?'#173f35':(fav?'#a87920':'#fffdf7'),weight:2,fillColor:done?'#557b58':(fav?'#e5b84f':'#c78f35'),fillOpacity:.95});marker.stampId=s.id;marker.bindPopup(stampPopupHtml(s));marker.addTo(stampLayer);bounds.push([Number(c.lat),Number(c.lon)])});let specialCount=0;(state.special||[]).forEach(s=>{const lat=Number(s.lat),lon=Number(s.lon);if(!Number.isFinite(lat)||!Number.isFinite(lon)||!lat||!lon)return;const marker=L.circleMarker([lat,lon],{radius:s.done?9:7,color:s.done?'#173f35':(s.fav?'#a87920':'#8b1717'),weight:2,fillColor:s.done?'#557b58':(s.fav?'#e5b84f':'#e32636'),fillOpacity:1});marker.specialStampId=s.id;marker.bindPopup(specialPopupHtml(s));marker.addTo(stampLayer);bounds.push([lat,lon]);specialCount++});const status=document.getElementById('mapStatus');if(status)status.textContent=`${bounds.length-specialCount} reguläre Stempelstellen und ${specialCount} Sonderstempel mit Koordinaten auf der Karte. Sonderstempel sind rot markiert.`;if(bounds.length&&!map._stampFit){map.fitBounds(bounds,{padding:[18,18]});map._stampFit=true}}
